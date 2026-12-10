@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mirrora</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="//www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js"></script>
+<style>
+  html, body { margin: 0; height: 100%; background: #070a14; color: #e8ecf8; overflow: hidden;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  video { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+  #panel { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 2vh; text-align: center; padding: 6vw; background: #070a14; }
+  #panel[hidden], video[hidden] { display: none; }
+  #title { font-size: 5vh; font-weight: 650; }
+  #text { font-size: 3vh; color: #9aa6c4; max-width: 70vw; line-height: 1.4; }
+  #name { font-size: 2.4vh; letter-spacing: .3em; color: #6f8cff; text-transform: uppercase; }
+  #paused { position: fixed; left: 0; right: 0; bottom: 8vh; text-align: center; font-size: 3.2vh; color: #e8ecf8; }
+  #paused[hidden] { display: none; }
+  #paused span { background: rgba(7, 10, 20, .85); padding: 1.2vh 3vh; border-radius: 99px; }
+</style>
+</head>
+<body>
+<video id="video" autoplay playsinline hidden></video>
+<div id="panel">
+  <div id="name">Mirrora</div>
+  <div id="title">Ready</div>
+  <div id="text">Waiting for your phone…</div>
+</div>
+<div id="paused" hidden><span>Mirroring paused while the phone is locked</span></div>
+
+<script>
+// Mirrora's Cast receiver: shows the phone's screen, sent as WebRTC straight from the phone on the same Wi-Fi.
+//
+// This page is https, so it cannot open ws:// to the phone as the browser viewer does. The WebRTC offer,
+// answer and ICE candidates travel over a Cast custom message namespace instead; the picture and sound
+// then flow directly between phone and TV. Messages are JSON, the same shapes as the browser viewer's:
+//   phone → TV   {type:"offer", sdp}   {type:"candidate", candidate, sdpMid, sdpMLineIndex}
+//                {type:"state", paused}   {type:"bye"}
+//   TV → phone   {type:"ready"}   {type:"answer", sdp}   {type:"candidate", candidate, sdpMid, sdpMLineIndex}
+(() => {
+  const NAMESPACE = 'urn:x-cast:com.mirrora.webrtc';
+  const $ = (id) => document.getElementById(id);
+  const video = $('video');
+  const context = cast.framework.CastReceiverContext.getInstance();
+  let pc = null, sender = null, paused = false, queue = Promise.resolve();
+
+  function show(title, text) {
+    $('panel').hidden = !title;
+    video.hidden = !!title;
+    if (title) { $('title').textContent = title; $('text').textContent = text || ''; }
+    $('paused').hidden = !!title || !paused;
+  }
+
+  function send(message) {
+    if (sender) context.sendCustomMessage(NAMESPACE, sender, message);
+  }
+
+  function close() {
+    if (pc) { pc.ontrack = null; pc.onicecandidate = null; pc.onconnectionstatechange = null; pc.close(); pc = null; }
+    video.srcObject = null;
+  }
+
+  function open() {
+    close();
+    pc = new RTCPeerConnection({ iceServers: [] });   // Same Wi-Fi: no servers in between.
+    pc.ontrack = (e) => {
+      const stream = e.streams[0] || new MediaStream([e.track]);
+      if (video.srcObject !== stream) video.srcObject = stream;
+    };
+    pc.onicecandidate = (e) => {
+      if (e.candidate) send({ type: 'candidate', candidate: e.candidate.candidate, sdpMid: e.candidate.sdpMid, sdpMLineIndex: e.candidate.sdpMLineIndex });
+    };
+    pc.onconnectionstatechange = () => {
+      if (!pc) return;
+      if (pc.connectionState === 'connected') { show(null); video.play().catch(() => {}); }
+      else if (pc.connectionState === 'failed') show('Connection lost', 'Start mirroring again from your phone.');
+      else if (pc.connectionState === 'disconnected') show('Reconnecting…', 'Keep your phone on the same Wi-Fi as the TV.');
+    };
+  }
+
+  async function handle(from, msg) {
+    if (!msg || typeof msg.type !== 'string') return;
+    if (msg.type === 'offer') {
+      sender = from;                    // One phone at a time: the latest offer wins.
+      open();
+      show('Connecting…', 'Starting the picture from your phone.');
+      await pc.setRemoteDescription({ type: 'offer', sdp: msg.sdp });
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      send({ type: 'answer', sdp: answer.sdp });
+    } else if (from !== sender) {
+      return;                           // Only the phone that is mirroring may steer the session.
+    } else if (msg.type === 'candidate' && pc) {
+      await pc.addIceCandidate({ candidate: msg.candidate, sdpMid: msg.sdpMid, sdpMLineIndex: msg.sdpMLineIndex });
+    } else if (msg.type === 'state') {
+      paused = !!msg.paused;
+      $('paused').hidden = !$('panel').hidden || !paused;
+    } else if (msg.type === 'bye') {
+      close(); sender = null; paused = false;
+      show('Ready', 'Waiting for your phone…');
+    }
+  }
+
+  // Strictly in order: a candidate must never overtake the offer it belongs to.
+  context.addCustomMessageListener(NAMESPACE, (event) => {
+    queue = queue.then(() => handle(event.senderId, event.data)).catch((err) => console.error(err));
+  });
+  context.addEventListener(cast.framework.system.EventType.SENDER_CONNECTED, (event) => {
+    context.sendCustomMessage(NAMESPACE, event.senderId, { type: 'ready' });
+  });
+  context.addEventListener(cast.framework.system.EventType.SENDER_DISCONNECTED, (event) => {
+    if (event.senderId === sender) { close(); sender = null; paused = false; show('Ready', 'Waiting for your phone…'); }
+    if (context.getSenders().length === 0) window.close();   // Nobody left: give the TV back.
+  });
+
+  const options = new cast.framework.CastReceiverOptions();
+  options.customNamespaces = { [NAMESPACE]: cast.framework.system.MessageType.JSON };
+  options.disableIdleTimeout = true;    // No media player is used, so the TV must not think it is idle.
+  options.skipPlayersLoad = true;
+  context.start(options);
+})();
+</script>
+</body>
+</html>
