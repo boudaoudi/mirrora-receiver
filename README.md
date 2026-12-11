@@ -9,8 +9,9 @@ Opening that address in a normal browser shows a blank or broken page: it only w
 
 ## Status
 
-Written, not yet run on a Cast device. It needs a Cast app ID (registered in the Google Cast SDK Developer
-Console with the address above as the receiver URL) and the sender side in the Android app.
+Registered as Cast application **87D2DAE5** (Custom Receiver, unpublished). The sender side is in the Mirrora
+Android app. `npm test` runs this page in Chrome with a stand-in for the Cast framework and a stand-in phone,
+and checks that a WebRTC picture really arrives. Not yet run on a Cast device.
 
 ## How it works
 
@@ -24,12 +25,16 @@ set-up messages travel over a Cast custom message namespace instead:
 
 | Direction | Message | Meaning |
 |---|---|---|
-| TV → phone | `{"type":"ready"}` | The receiver is loaded; the phone can send its offer. |
-| phone → TV | `{"type":"offer","sdp":…}` | WebRTC offer. A new offer replaces the current session. |
-| TV → phone | `{"type":"answer","sdp":…}` | WebRTC answer. |
+| TV → phone | `{"type":"ready"}` | The receiver is loaded; the phone can send its offer. Sent when a phone connects, and again on `hello`. |
+| phone → TV | `{"type":"hello"}` | "Say ready again": the first one may have been sent before the phone listened. |
+| phone → TV | `{"type":"offer","sdp":…,"session":n}` | WebRTC offer. A new offer replaces the current session. |
+| TV → phone | `{"type":"answer","sdp":…,"session":n}` | WebRTC answer. |
 | both | `{"type":"candidate","candidate":…,"sdpMid":…,"sdpMLineIndex":…}` | ICE candidate. |
 | phone → TV | `{"type":"state","paused":true}` | The phone is locked: show "paused". |
 | phone → TV | `{"type":"bye"}` | Mirroring stopped: back to the waiting screen. |
+
+`session` is the phone's number for one connection attempt. The TV copies it onto its answer and candidates,
+and ignores candidates numbered for another attempt, so late messages can't break a newer connection.
 
 Only the phone that sent the current offer can steer the session.
 
@@ -39,4 +44,8 @@ Only the phone that sent the current offer can steer the session.
 2. Receiver Application URL: `https://boudaoudi.github.io/mirrora-receiver/`
 3. Add the Chromecast's serial number under Cast Receiver Devices to test before publishing, then restart
    the Chromecast.
-4. Put the app ID in the Mirrora Android app.
+4. The app ID lives in the Mirrora Android app as `CastConfig.APP_ID`.
+
+## Testing
+
+`npm install && npm test` (needs Google Chrome; set `CHROME` to its path if it isn't in the usual place).

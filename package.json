@@ -1,0 +1,7 @@
+{
+  "name": "mirrora-receiver",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node test/receiver.test.mjs" },
+  "devDependencies": { "playwright-core": "^1.49.0" }
+}

@@ -35,15 +35,17 @@
 // This page is https, so it cannot open ws:// to the phone as the browser viewer does. The WebRTC offer,
 // answer and ICE candidates travel over a Cast custom message namespace instead; the picture and sound
 // then flow directly between phone and TV. Messages are JSON, the same shapes as the browser viewer's:
-//   phone → TV   {type:"offer", sdp}   {type:"candidate", candidate, sdpMid, sdpMLineIndex}
+//   phone → TV   {type:"hello"}   {type:"offer", sdp}   {type:"candidate", candidate, sdpMid, sdpMLineIndex}
 //                {type:"state", paused}   {type:"bye"}
 //   TV → phone   {type:"ready"}   {type:"answer", sdp}   {type:"candidate", candidate, sdpMid, sdpMLineIndex}
+// The phone numbers each attempt ("session" on its offer and candidates). The answer and our candidates carry
+// the same number back, so the phone can tell late mail for an attempt it has given up from the current one.
 (() => {
   const NAMESPACE = 'urn:x-cast:com.mirrora.webrtc';
   const $ = (id) => document.getElementById(id);
   const video = $('video');
   const context = cast.framework.CastReceiverContext.getInstance();
-  let pc = null, sender = null, paused = false, queue = Promise.resolve();
+  let pc = null, sender = null, session = null, paused = false, queue = Promise.resolve();
 
   function show(title, text) {
     $('panel').hidden = !title;
@@ -53,7 +55,9 @@
   }
 
   function send(message) {
-    if (sender) context.sendCustomMessage(NAMESPACE, sender, message);
+    if (!sender) return;
+    if (session !== null && message.type !== 'ready') message.session = session;
+    context.sendCustomMessage(NAMESPACE, sender, message);
   }
 
   function close() {
@@ -81,8 +85,13 @@
 
   async function handle(from, msg) {
     if (!msg || typeof msg.type !== 'string') return;
-    if (msg.type === 'offer') {
+    if (msg.type === 'hello') {
+      // The phone missed our first "ready" (it was sent before it listened) and asks again.
+      context.sendCustomMessage(NAMESPACE, from, { type: 'ready' });
+    } else if (msg.type === 'offer') {
+      if (typeof msg.sdp !== 'string') return;
       sender = from;                    // One phone at a time: the latest offer wins.
+      session = Number.isInteger(msg.session) ? msg.session : null;
       open();
       show('Connecting…', 'Starting the picture from your phone.');
       await pc.setRemoteDescription({ type: 'offer', sdp: msg.sdp });
@@ -92,12 +101,13 @@
     } else if (from !== sender) {
       return;                           // Only the phone that is mirroring may steer the session.
     } else if (msg.type === 'candidate' && pc) {
+      if (Number.isInteger(msg.session) && msg.session !== session) return;   // For an attempt that is over.
       await pc.addIceCandidate({ candidate: msg.candidate, sdpMid: msg.sdpMid, sdpMLineIndex: msg.sdpMLineIndex });
     } else if (msg.type === 'state') {
       paused = !!msg.paused;
       $('paused').hidden = !$('panel').hidden || !paused;
     } else if (msg.type === 'bye') {
-      close(); sender = null; paused = false;
+      close(); sender = null; session = null; paused = false;
       show('Ready', 'Waiting for your phone…');
     }
   }
@@ -110,7 +120,7 @@
     context.sendCustomMessage(NAMESPACE, event.senderId, { type: 'ready' });
   });
   context.addEventListener(cast.framework.system.EventType.SENDER_DISCONNECTED, (event) => {
-    if (event.senderId === sender) { close(); sender = null; paused = false; show('Ready', 'Waiting for your phone…'); }
+    if (event.senderId === sender) { close(); sender = null; session = null; paused = false; show('Ready', 'Waiting for your phone…'); }
     if (context.getSenders().length === 0) window.close();   // Nobody left: give the TV back.
   });
 
